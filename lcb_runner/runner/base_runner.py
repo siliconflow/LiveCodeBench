@@ -46,7 +46,7 @@ class BaseRunner(ABC):
         prompt: str | list[dict[str, str]]
         cache: dict[str, str]
         call_method: callable
-        prompt, cache, args, call_method = combined_args
+        prompt, idx, cache, args, call_method = combined_args
 
         if isinstance(prompt, list):
             prompt_cache = json.dumps(prompt)
@@ -59,7 +59,7 @@ class BaseRunner(ABC):
             if len(cache[prompt_cache]) == args.n:
                 return cache[prompt_cache]
 
-        result = call_method(prompt)
+        result = call_method(prompt, idx)
         assert len(result) == args.n
 
         return result
@@ -69,11 +69,12 @@ class BaseRunner(ABC):
         arguments = [
             (
                 prompt,
+                idx,
                 self.cache,  ## pass the cache as argument for cache check
                 self.args,  ## pass the args as argument for cache check
                 self._run_single,  ## pass the _run_single method as argument because of multiprocessing
             )
-            for prompt in prompts
+            for idx, prompt in enumerate(prompts)
         ]
         if self.args.multiprocess > 1:
             parallel_outputs = run_tasks_in_parallel(

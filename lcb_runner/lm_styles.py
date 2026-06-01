@@ -861,6 +861,13 @@ LanguageModelList: list[LanguageModel] = [
         datetime(2024, 4, 1),
         "https://huggingface.co/agentica-org/DeepCoder-14B-Preview",
     ),
+    LanguageModel(
+        "deepseek-ai/DeepSeek-V4-Pro/preview-test",
+        "DeepSeek-V4-Pro",
+        LMStyle.DeepSeekAPI,
+        datetime(2024, 5, 27),
+        "https://cloud.siliconflow.cn/me/playground/chat/17885303197",
+    ),
 ]
 
 LanguageModelStore: dict[str, LanguageModel] = {

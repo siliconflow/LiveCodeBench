@@ -131,6 +131,11 @@ def get_args():
         default=None,
         help="End date for the contest to filter the evaluation file (format - YYYY-MM-DD)",
     )
+    parser.add_argument(
+        "--internal_auth",
+        action="store_true",
+        help="Whether to use internal auth for OpenAI requests",
+    )
 
     args = parser.parse_args()
 

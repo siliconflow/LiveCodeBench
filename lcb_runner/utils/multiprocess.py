@@ -1,4 +1,5 @@
 """ Utilities for running functions in parallel processes. """
+
 import sys
 import resource
 import multiprocessing as mp
@@ -6,11 +7,10 @@ import queue
 import traceback
 from enum import Enum
 from typing import Callable, Optional, Dict, Any, List, Iterator
-from concurrent.futures import TimeoutError
+from concurrent.futures import ProcessPoolExecutor, as_completed, TimeoutError
 
 import attrs
 import tqdm
-from pebble import concurrent, ProcessPool, ProcessExpired
 
 
 class FuncTimeoutError(TimeoutError):
@@ -37,29 +37,17 @@ def run_func_in_process(
     _use_spawn: bool = True,
     **kwargs,
 ):
-    """
-    Runs the provided function in a separate process with the supplied args
-    and kwargs. The args, kwargs, and
-    return values must all be pickle-able.
-    Args:
-        func: The function to run.
-        *args: Positional args, if any.
-        _timeout: A timeout to use for the function.
-        _use_spawn: The 'spawn' multiprocess context is used.'fork' otherwise.
-        **kwargs: Keyword args, if any.
-    Returns:
-        The result of executing the function.
-    """
     mode = "spawn" if _use_spawn else "fork"
-    c_func = concurrent.process(timeout=_timeout, context=mp.get_context(mode))(func)
-    future = c_func(*args, **kwargs)
-
-    try:
-        result = future.result()
-        return result
-
-    except TimeoutError:
-        raise FuncTimeoutError
+    with ProcessPoolExecutor(
+        max_workers=1,
+        mp_context=mp.get_context(mode),
+    ) as pool:
+        future = pool.submit(func, *args, **kwargs)
+        try:
+            result = future.result(timeout=_timeout)
+            return result
+        except TimeoutError:
+            raise FuncTimeoutError
 
 
 class TaskRunStatus(Enum):
@@ -75,6 +63,7 @@ class TaskResult:
 
     result: Optional[Any] = None
     exception_tb: Optional[str] = None
+    index: int = -1
 
     def is_success(self) -> bool:
         return self.status == TaskRunStatus.SUCCESS
@@ -106,32 +95,17 @@ def run_tasks_in_parallel_iter(
     use_spawn: bool = True,
     max_mem: int = 1024 * 1024 * 1024 * 4,
 ) -> Iterator[TaskResult]:
-    """
-    Args:
-        func: The function to run. The function must accept a single argument.
-        tasks: A list of tasks i.e. arguments to func.
-        num_workers: Maximum number of parallel workers.
-        timeout_per_task: The timeout, in seconds, to use per task.
-        use_progress_bar: Whether to use a progress bar. Default False.
-        progress_bar_desc: String to display in the progress bar. Default None.
-        max_tasks_per_worker: Maximum number of tasks assigned
-        to a single process / worker. None means infinite.
-            Use 1 to force a restart.
-        use_spawn: The 'spawn' multiprocess context is used. 'fork' otherwise.
-    Returns:
-        A list of TaskResult objects, one per task.
-    """
-
     mode = "spawn" if use_spawn else "fork"
 
-    with ProcessPool(
+    with ProcessPoolExecutor(
         max_workers=num_workers,
-        max_tasks=0 if max_tasks_per_worker is None else max_tasks_per_worker,
-        context=mp.get_context(mode),
+        mp_context=mp.get_context(mode),
     ) as pool:
-        future = pool.map(func, tasks, timeout=timeout_per_task)
+        future_to_idx = {}
+        for idx, task in enumerate(tasks):
+            future = pool.submit(func, task)
+            future_to_idx[future] = idx
 
-        iterator = future.result()
         if use_progress_bar:
             pbar = tqdm.tqdm(
                 desc=progress_bar_desc,
@@ -142,50 +116,33 @@ def run_tasks_in_parallel_iter(
         else:
             pbar = None
 
-        succ = timeouts = exceptions = expirations = 0
+        succ = timeouts = exceptions = 0
 
-        while True:
+        for future in as_completed(future_to_idx, timeout=timeout_per_task):
+            idx = future_to_idx[future]
             try:
-                result = next(iterator)
-
-            except StopIteration:
-                break
-
-            except TimeoutError as error:
-                yield TaskResult(
-                    status=TaskRunStatus.TIMEOUT,
-                )
-
-                timeouts += 1
-
-            except ProcessExpired as error:
-                yield TaskResult(
-                    status=TaskRunStatus.PROCESS_EXPIRED,
-                )
-                expirations += 1
-
-            except Exception as error:
-                exception_tb = traceback.format_exc()
-
-                yield TaskResult(
-                    status=TaskRunStatus.EXCEPTION,
-                    exception_tb=exception_tb,
-                )
-                exceptions += 1
-
-            else:
+                result = future.result()
                 yield TaskResult(
                     status=TaskRunStatus.SUCCESS,
                     result=result,
+                    index=idx,
                 )
-
                 succ += 1
+            except TimeoutError:
+                yield TaskResult(status=TaskRunStatus.TIMEOUT, index=idx)
+                timeouts += 1
+            except Exception:
+                exception_tb = traceback.format_exc()
+                yield TaskResult(
+                    status=TaskRunStatus.EXCEPTION,
+                    exception_tb=exception_tb,
+                    index=idx,
+                )
+                exceptions += 1
 
             if pbar is not None:
                 pbar.update(1)
-                pbar.set_postfix(
-                    succ=succ, timeouts=timeouts, exc=exceptions, p_exp=expirations
-                )
+                pbar.set_postfix(succ=succ, timeouts=timeouts, exc=exceptions, p_exp=0)
                 sys.stdout.flush()
                 sys.stderr.flush()
 
@@ -216,7 +173,7 @@ def run_tasks_in_parallel(
         A list of TaskResult objects, one per task.
     """
 
-    task_results: List[TaskResult] = list(
+    task_results: List[TaskResult] = sorted(
         run_tasks_in_parallel_iter(
             func=func,
             tasks=tasks,
@@ -226,7 +183,8 @@ def run_tasks_in_parallel(
             progress_bar_desc=progress_bar_desc,
             max_tasks_per_worker=max_tasks_per_worker,
             use_spawn=use_spawn,
-        )
+        ),
+        key=lambda r: r.index,
     )
 
     return task_results
