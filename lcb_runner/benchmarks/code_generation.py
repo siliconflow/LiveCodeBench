@@ -1,3 +1,4 @@
+import os
 import json
 import zlib
 import pickle
@@ -8,6 +9,8 @@ from dataclasses import dataclass
 
 from datasets import load_dataset
 
+CODE_GENERATION_DATASET_PATH = os.getenv("CODE_GENERATION_DATASET_PATH", "livecodebench/code_generation_lite")
+VERSION_FILES = None
 
 class Platform(Enum):
     LEETCODE = "leetcode"
@@ -121,8 +124,75 @@ class CodeGenerationProblem:
         }
 
 
+def get_code_generation_version_files(release_version):
+    global VERSION_FILES
+
+    if VERSION_FILES is not None:
+        if release_version in VERSION_FILES:
+            return VERSION_FILES[release_version]
+        else:
+            return "test.jsonl"
+
+    VERSION_FILES = {
+        "release_v1": ["test.jsonl"],
+        "release_v2": ["test.jsonl", "test2.jsonl"],
+        "release_v3": ["test.jsonl", "test2.jsonl", "test3.jsonl"],
+        "release_v4": ["test.jsonl", "test2.jsonl", "test3.jsonl", "test4.jsonl"],
+        "release_v5": [
+            "test.jsonl",
+            "test2.jsonl",
+            "test3.jsonl",
+            "test4.jsonl",
+            "test5.jsonl",
+        ],
+        "release_v6": [
+            "test.jsonl",
+            "test2.jsonl",
+            "test3.jsonl",
+            "test4.jsonl",
+            "test5.jsonl",
+            "test6.jsonl",
+        ],
+        "release_latest": [
+            "test.jsonl",
+            "test2.jsonl",
+            "test3.jsonl",
+            "test4.jsonl",
+            "test5.jsonl",
+            "test6.jsonl",
+        ],
+    }
+
+    v_list = ["v1", "v2", "v3", "v4", "v5", "v6", "v7"]
+    for v in v_list:
+        idx = int(v[1:])
+        VERSION_FILES[v] = [f"test{idx}.jsonl" if idx != 1 else "test.jsonl"]
+
+    for idx1 in range(1, len(v_list) + 1):
+        for idx2 in range(idx1 + 1, len(v_list) + 1):
+            key = v_list[idx1 - 1] + "_" + v_list[idx2 - 1]
+            VERSION_FILES[key] = [
+                f"test{idx}.jsonl" if idx != 1 else "test.jsonl"
+                for idx in range(idx1, idx2 + 1)
+            ]
+
+    return VERSION_FILES[release_version]
+
+
 def load_code_generation_dataset(release_version="release_v1", start_date=None, end_date=None) -> list[CodeGenerationProblem]:
-    dataset = load_dataset("livecodebench/code_generation_lite", split="test", version_tag=release_version, trust_remote_code=True)
+    data_dir = CODE_GENERATION_DATASET_PATH
+    files = get_code_generation_version_files(release_version)
+
+    dataset = []
+    for fname in files:
+        fpath = os.path.join(data_dir, fname)
+        if not os.path.exists(fpath):
+            continue
+
+        with open(fpath, "r") as f:
+            for line in f:
+                dataset.append(json.loads(line))
+
     dataset = [CodeGenerationProblem(**p) for p in dataset]  # type: ignore
     if start_date is not None:
         p_start_date = datetime.strptime(start_date, "%Y-%m-%d")
@@ -137,7 +207,7 @@ def load_code_generation_dataset(release_version="release_v1", start_date=None, 
 
 
 def load_code_generation_dataset_not_fast(release_version="release_v1") -> list[CodeGenerationProblem]:
-    dataset = load_dataset("livecodebench/code_generation", split="test")
+    dataset = load_dataset(CODE_GENERATION_DATASET_PATH, split="test")
     dataset = [CodeGenerationProblem(**p) for p in dataset]  # type: ignore
     print(f"Loaded {len(dataset)} problems")
     return dataset
